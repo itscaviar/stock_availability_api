@@ -1,0 +1,24 @@
+# Python / Odoo generated files
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Local/editor files
+.DS_Store
+.idea/
+.vscode/
+
+# Sensitive dumps and archives
+backups/
+*.dump
+*.backup
+*.sql
+*.tar
+*.tar.gz
+*.zip
+
+# Runtime data
+odoo-db-data/
+odoo-web-data/
+
