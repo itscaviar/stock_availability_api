@@ -2,7 +2,7 @@
 
 Odoo 14 module exposing a small read-only stock availability API for 1Moment.
 
-The module lets an external frontend query product availability by Odoo external ID and receive quantities per internal stock location. It is designed for storefront UI such as "Disponible / En rupture" by shop/location.
+The module lets an external frontend query product availability by Odoo external ID and receive available quantity per active internal stock location. It is designed for storefront UI such as "Disponible / En rupture" by shop/location.
 
 ## Module
 
@@ -44,25 +44,17 @@ X-OM-API-Key: <api-key>
 
 The API also checks the caller IP against an allowlist.
 
-Configure these Odoo system parameters (`ir.config_parameter`):
+Configure these options in `odoo.conf` and read them with `odoo.tools.config.get`:
 
-```text
-onemoment_stock_availability_api.api_key
-onemoment_stock_availability_api.allowed_ips
-onemoment_stock_availability_api.trust_x_forwarded_for
+```ini
+stock_availability_api_key = local-dev-stock-api-key
+stock_availability_allowed_ips = 127.0.0.1,::1,192.168.65.1
+stock_availability_trust_x_forwarded_for = False
 ```
 
-Local development example:
+For production, use a different long secret key. If Odoo is behind a trusted reverse proxy that correctly sets `X-Forwarded-For`, set `stock_availability_trust_x_forwarded_for = True`; otherwise keep it `False`.
 
-```text
-onemoment_stock_availability_api.api_key = local-dev-stock-api-key
-onemoment_stock_availability_api.allowed_ips = 127.0.0.1,::1,192.168.65.1
-onemoment_stock_availability_api.trust_x_forwarded_for = false
-```
-
-For production, use a different long secret key. If Odoo is behind a trusted reverse proxy that correctly sets `X-Forwarded-For`, set `trust_x_forwarded_for = true`; otherwise keep it false.
-
-Odoo may cache system parameters. Restart Odoo after changing the API key or IP allowlist.
+Changing `odoo.conf` requires an Odoo restart. Do not store production API keys in Git or in Odoo system parameters.
 
 ## Request
 
@@ -104,18 +96,12 @@ Example:
           {
             "location_id": 151,
             "location_name": "ALM/Stock",
-            "quantity_on_hand": 6.0,
-            "reserved_quantity": 0.0,
-            "available_quantity": 6.0,
-            "is_available": true
+            "available_quantity": 6.0
           },
           {
             "location_id": 157,
             "location_name": "BNML/Stock",
-            "quantity_on_hand": 0.0,
-            "reserved_quantity": 0.0,
-            "available_quantity": 0.0,
-            "is_available": false
+            "available_quantity": 0.0
           }
         ]
       }
@@ -124,12 +110,10 @@ Example:
 }
 ```
 
-Availability fields:
+Availability:
 
-- `quantity_on_hand`: physical stock in the internal location.
-- `reserved_quantity`: quantity already reserved.
-- `available_quantity`: `quantity_on_hand - reserved_quantity`.
-- `is_available`: `true` when `available_quantity > 0`.
+- `available_quantity`: `stock.quant.quantity - stock.quant.reserved_quantity`.
+- The frontend can display availability with `available_quantity > 0`.
 
 The response includes all active internal stock locations, even when quantity is zero, so frontend consumers can render every shop/location consistently.
 
@@ -197,7 +181,15 @@ Body:
 
 ## Development
 
-In an Odoo 14 development workspace, place this addon in the extra addons path and install/update it:
+In an Odoo 14 development workspace, place this addon in the extra addons path and add the local options to `odoo.conf`:
+
+```ini
+stock_availability_api_key = local-dev-stock-api-key
+stock_availability_allowed_ips = 127.0.0.1,::1,192.168.65.1
+stock_availability_trust_x_forwarded_for = False
+```
+
+Install/update it:
 
 ```sh
 docker compose run --rm odoo odoo -c /etc/odoo/odoo.conf -d onemoment_local -i onemoment_stock_availability_api --stop-after-init
@@ -222,14 +214,13 @@ python /Users/macbookpro/.codex/skills/odoo-dev-goat/scripts/security_scan.py on
 
 The security scan flags `sudo()` and missing ACLs on the abstract service model. These are reviewed:
 
-- `sudo()` is confined to read-only product, stock, and config lookups after API key/IP validation.
+- `sudo()` is confined to read-only product and stock lookups after API key/IP validation.
 - `onemoment.stock.availability.service` is a `models.AbstractModel`, not a user-facing persistent model, so it does not need `ir.model.access.csv`.
 
 ## Production Notes
 
 - Production is read-only by default until an explicit deployment request.
 - Do not hard-code production API keys in this repo.
-- Set the production key and IP allowlist through Odoo system parameters.
-- Restart Odoo after changing key/allowlist parameters.
+- Set the production key and IP allowlist in `odoo.conf`, not in `ir.config_parameter`.
+- Restart Odoo after changing `odoo.conf`.
 - Keep production dumps, customer data, and credentials out of Git.
-

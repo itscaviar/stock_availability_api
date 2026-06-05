@@ -3,6 +3,7 @@ import hmac
 import ipaddress
 
 from odoo import api, models
+from odoo.tools import config
 
 
 class OnemomentStockAvailabilityService(models.AbstractModel):
@@ -12,22 +13,22 @@ class OnemomentStockAvailabilityService(models.AbstractModel):
     MAX_EXTERNAL_IDS = 30
     VALID_PRODUCT_MODELS = ("product.template", "product.product")
 
-    PARAM_API_KEY = "onemoment_stock_availability_api.api_key"
-    PARAM_ALLOWED_IPS = "onemoment_stock_availability_api.allowed_ips"
-    PARAM_TRUST_X_FORWARDED_FOR = (
-        "onemoment_stock_availability_api.trust_x_forwarded_for"
-    )
+    CONFIG_API_KEY = "stock_availability_api_key"
+    CONFIG_ALLOWED_IPS = "stock_availability_allowed_ips"
+    CONFIG_TRUST_X_FORWARDED_FOR = "stock_availability_trust_x_forwarded_for"
 
     @api.model
     def is_api_key_valid(self, provided_key):
-        expected_key = self._get_param(self.PARAM_API_KEY)
+        expected_key = self._get_config_value(self.CONFIG_API_KEY)
         if not expected_key or not provided_key:
             return False
         return hmac.compare_digest(str(provided_key), str(expected_key))
 
     @api.model
     def get_client_ip(self, httprequest):
-        trust_xff = self._get_param(self.PARAM_TRUST_X_FORWARDED_FOR).lower()
+        trust_xff = self._get_config_value(
+            self.CONFIG_TRUST_X_FORWARDED_FOR
+        ).lower()
         if trust_xff in ("1", "true", "yes"):
             forwarded_for = httprequest.headers.get("X-Forwarded-For", "")
             if forwarded_for:
@@ -36,7 +37,7 @@ class OnemomentStockAvailabilityService(models.AbstractModel):
 
     @api.model
     def is_ip_allowed(self, client_ip):
-        allowed_ips = self._parse_list_param(self.PARAM_ALLOWED_IPS)
+        allowed_ips = self._parse_list_config(self.CONFIG_ALLOWED_IPS)
         if not allowed_ips or not client_ip:
             return False
 
@@ -152,33 +153,32 @@ class OnemomentStockAvailabilityService(models.AbstractModel):
         if not product_ids:
             return {}
 
-        company_id = self.env.company.id
-        self.env.cr.execute(
-            """
-            SELECT
-                sq.product_id,
-                sl.id AS location_id,
-                sl.complete_name AS location_name,
-                COALESCE(SUM(sq.quantity), 0) AS quantity_on_hand,
-                COALESCE(SUM(sq.reserved_quantity), 0) AS reserved_quantity,
-                COALESCE(SUM(sq.quantity - sq.reserved_quantity), 0)
-                    AS available_quantity
-            FROM stock_quant sq
-            JOIN stock_location sl ON sl.id = sq.location_id
-            WHERE sl.usage = %s
-              AND sq.product_id IN %s
-              AND (sq.company_id = %s OR sq.company_id IS NULL)
-            GROUP BY sq.product_id, sl.id, sl.complete_name
-            HAVING COALESCE(SUM(sq.quantity), 0) <> 0
-                OR COALESCE(SUM(sq.reserved_quantity), 0) <> 0
-            ORDER BY sl.complete_name
-            """,
-            ("internal", tuple(product_ids), company_id),
+        domain = [
+            ("product_id", "in", product_ids),
+            ("location_id.usage", "=", "internal"),
+            ("location_id.active", "=", True),
+            "|",
+            ("company_id", "=", self.env.company.id),
+            ("company_id", "=", False),
+        ]
+        groups = self.env["stock.quant"].sudo().read_group(
+            domain,
+            ["product_id", "location_id", "quantity:sum", "reserved_quantity:sum"],
+            ["product_id", "location_id"],
+            lazy=False,
         )
 
         stock_by_product = {}
-        for row in self.env.cr.dictfetchall():
-            stock_by_product.setdefault(row["product_id"], []).append(row)
+        for group in groups:
+            quantity = float(group.get("quantity") or 0.0)
+            reserved = float(group.get("reserved_quantity") or 0.0)
+            product_id = group["product_id"][0]
+            location_id, location_name = group["location_id"]
+            stock_by_product.setdefault(product_id, []).append({
+                "location_id": location_id,
+                "location_name": location_name,
+                "available_quantity": quantity - reserved,
+            })
         return stock_by_product
 
     @api.model
@@ -201,8 +201,6 @@ class OnemomentStockAvailabilityService(models.AbstractModel):
             location["location_id"]: {
                 "location_id": location["location_id"],
                 "location_name": location["location_name"],
-                "quantity_on_hand": 0.0,
-                "reserved_quantity": 0.0,
                 "available_quantity": 0.0,
             }
             for location in internal_locations
@@ -215,40 +213,26 @@ class OnemomentStockAvailabilityService(models.AbstractModel):
                     {
                         "location_id": location_id,
                         "location_name": row["location_name"],
-                        "quantity_on_hand": 0.0,
-                        "reserved_quantity": 0.0,
                         "available_quantity": 0.0,
                     },
                 )
-                location["quantity_on_hand"] += float(row["quantity_on_hand"])
-                location["reserved_quantity"] += float(row["reserved_quantity"])
                 location["available_quantity"] += float(row["available_quantity"])
 
         locations = []
         for location in by_location.values():
-            location["quantity_on_hand"] = self._clean_float(
-                location["quantity_on_hand"]
-            )
-            location["reserved_quantity"] = self._clean_float(
-                location["reserved_quantity"]
-            )
             location["available_quantity"] = self._clean_float(
                 location["available_quantity"]
             )
-            location["is_available"] = location["available_quantity"] > 0
             locations.append(location)
         return sorted(locations, key=lambda value: value["location_name"])
 
     @api.model
-    def _get_param(self, key):
-        return (
-            self.env["ir.config_parameter"].sudo().get_param(key, default="")
-            or ""
-        ).strip()
+    def _get_config_value(self, key):
+        return (config.get(key) or "").strip()
 
     @api.model
-    def _parse_list_param(self, key):
-        raw_value = self._get_param(key)
+    def _parse_list_config(self, key):
+        raw_value = self._get_config_value(key)
         return [
             item.strip()
             for chunk in raw_value.splitlines()

@@ -29,7 +29,13 @@ class TestOnemomentStockAvailability(TransactionCase):
 
         self.assertEqual(len(result), len(internal_locations))
         self.assertTrue(result)
-        self.assertTrue(all(not location["is_available"] for location in result))
         self.assertTrue(
             all(location["available_quantity"] == 0.0 for location in result)
         )
+        self.assertTrue(
+            all("quantity_on_hand" not in location for location in result)
+        )
+        self.assertTrue(
+            all("reserved_quantity" not in location for location in result)
+        )
+        self.assertTrue(all("is_available" not in location for location in result))
